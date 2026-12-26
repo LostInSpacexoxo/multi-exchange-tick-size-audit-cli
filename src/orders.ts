@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { MainClient } from "binance";
 import { RestClientV5 } from "bybit-api";
@@ -295,6 +296,15 @@ export interface Owned {
   orderId: string;
   assetId?: number;
 }
+// Some venues acknowledge a request before the matching engine cancels.
+// Keep the slot occupied unless the order reaches a terminal cancel state.
+async function confirmed(check: () => Promise<boolean>) {
+  for (const wait of [0, 250, 750]) {
+    if (wait) await delay(wait);
+    if (await check()) return true;
+  }
+  return false;
+}
 export async function cancel(
   { exchange, symbol, orderId, assetId }: Owned,
   keys: Keys,
@@ -306,18 +316,44 @@ export async function cancel(
       return r.status === "CANCELED" && String(r.orderId) === orderId;
     }
     case "bybit": {
-      const r = await c
-        .bybit()
-        .cancelOrder({ category: "spot", symbol, orderId });
-      return r.retCode === 0 && r.result.orderId === orderId;
+      const client = c.bybit();
+      const req = { category: "spot", symbol, orderId } as const;
+      const r = await client.cancelOrder(req);
+      if (r.retCode !== 0 || r.result.orderId !== orderId) return false;
+      return confirmed(async () => {
+        const history = await client.getHistoricOrders(req);
+        return (
+          history.retCode === 0 &&
+          history.result.list.some(
+            (x) =>
+              x.orderId === orderId &&
+              ["Cancelled", "PartiallyFilledCanceled"].includes(x.orderStatus),
+          )
+        );
+      });
     }
     case "okx": {
-      const [r] = await c.okx().cancelOrder({ instId: symbol, ordId: orderId });
-      return r.sCode === "0" && r.ordId === orderId;
+      const client = c.okx();
+      const req = { instId: symbol, ordId: orderId };
+      const [r] = await client.cancelOrder(req);
+      if (r.sCode !== "0" || r.ordId !== orderId) return false;
+      return confirmed(async () =>
+        (await client.getOrderDetails(req)).some(
+          (x) => x.ordId === orderId && x.state === "canceled",
+        ),
+      );
     }
     case "bitget": {
-      const r = await c.bitget().spotCancelOrder({ symbol, orderId });
-      return r.code === "00000" && r.data.orderId === orderId;
+      const client = c.bitget();
+      const r = await client.spotCancelOrder({ symbol, orderId });
+      if (r.code !== "00000" || r.data.orderId !== orderId) return false;
+      return confirmed(async () =>
+        (await client.getSpotOrder({ orderId })).data.some(
+          (x) =>
+            x.orderId === orderId &&
+            ["cancelled", "canceled"].includes(x.status),
+        ),
+      );
     }
     case "gateio": {
       const r = await c
@@ -326,20 +362,34 @@ export async function cancel(
       return r.id === orderId && r.status === "cancelled";
     }
     case "kucoin": {
-      const r = await c.kucoin().cancelHFOrder({ orderId, symbol });
+      const r = await c.kucoin().cancelHFOrderSync({ orderId, symbol });
       return r.code === "200000" && r.data.orderId === orderId;
     }
     case "coinbase": {
-      const r = await c.coinbase().cancelOrders({ order_ids: [orderId] });
-      return r.results.some((x) => x.success && x.order_id === orderId);
+      const client = c.coinbase();
+      const r = await client.cancelOrders({ order_ids: [orderId] });
+      if (!r.results.some((x) => x.success && x.order_id === orderId))
+        return false;
+      return confirmed(async () => {
+        const { order } = await client.getOrder({ order_id: orderId });
+        return order.order_id === orderId && order.status === "CANCELLED";
+      });
     }
     case "kraken": {
       const r = await c.kraken().cancelOrder({ txid: orderId });
       return !r.error.length && r.result.count === 1 && !r.result.pending;
     }
     case "htx": {
-      const r = await c.htx().cancelOrderById({ orderId, symbol });
-      return r.status === "ok" && String(r.data) === orderId;
+      const client = c.htx();
+      const r = await client.cancelOrderById({ orderId, symbol });
+      if (r.status !== "ok" || String(r.data) !== orderId) return false;
+      return confirmed(async () => {
+        const { data } = await client.getOrder({ orderId });
+        return (
+          String(data.id) === orderId &&
+          ["partial-canceled", "canceled"].includes(data.state)
+        );
+      });
     }
     case "hyperliquid": {
       if (assetId === undefined || !Number.isSafeInteger(+orderId))

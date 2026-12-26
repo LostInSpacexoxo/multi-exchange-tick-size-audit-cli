@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import nock from "nock";
 import { audit, exchanges, type Exchange } from "../src/domain.js";
 import { getInstrument } from "../src/markets.js";
-import { credentials, orderTemplate, submit } from "../src/orders.js";
+import { cancel, credentials, orderTemplate, submit } from "../src/orders.js";
 
 nock.disableNetConnect();
 const orderId = "123";
@@ -129,3 +129,66 @@ for (const e of exchanges)
     assert.ok(attributed, "missing attribution");
     if (e === "hyperliquid") assert.ok(referral);
   });
+
+const canceled: Record<Exchange, object> = {
+  ...responses,
+  binance: { orderId: 123, status: "CANCELED" },
+  gateio: { id: orderId, status: "cancelled" },
+  coinbase: { results: [{ success: true, order_id: orderId }] },
+  kraken: { error: [], result: { count: 1 } },
+  hyperliquid: {
+    status: "ok",
+    response: { type: "cancel", data: { statuses: ["success"] } },
+  },
+};
+const status: Partial<Record<Exchange, object>> = {
+  bybit: {
+    retCode: 0,
+    result: { list: [{ orderId, orderStatus: "Cancelled" }] },
+  },
+  okx: { code: "0", msg: "", data: [{ ordId: orderId, state: "canceled" }] },
+  bitget: { code: "00000", data: [{ orderId, status: "cancelled" }] },
+  coinbase: { order: { order_id: orderId, status: "CANCELLED" } },
+  htx: { status: "ok", data: { id: 123, state: "canceled" } },
+};
+for (const exchange of exchanges)
+  test(exchange + " SDK owned order cancellation", async (t) => {
+    const keys = generateKeys(exchange);
+    const spec = await getInstrument(exchange, "BTC/USDT", true);
+    t.after(() => nock.cleanAll());
+    const method = ["gateio", "binance", "kucoin"].includes(exchange)
+      ? "delete"
+      : "post";
+    if (exchange === "hyperliquid") {
+      nock(/.*/)
+        .post("/exchange", (body) => body.action.type === "cancel")
+        .reply(200, canceled[exchange]);
+    } else nock(/.*/)[method](/.*/).reply(200, canceled[exchange]);
+    const terminal = status[exchange];
+    if (terminal) nock(/.*/).get(/.*/).reply(200, terminal);
+    if (exchange === "hyperliquid")
+      nock(/.*/)
+        .post("/exchange")
+        .reply(200, { status: "ok", response: { type: "default" } });
+    const ok = await cancel({ ...spec, orderId }, keys).catch(() => false);
+    assert.ok(ok);
+  });
+test("a cancel acknowledgment alone does not release an order slot", async (t) => {
+  t.after(() => nock.cleanAll());
+  nock(/.*/).post(/.*/).reply(200, canceled.bybit);
+  nock(/.*/)
+    .get(/.*/)
+    .times(3)
+    .reply(200, {
+      retCode: 0,
+      result: { list: [{ orderId, orderStatus: "New" }] },
+    });
+  assert.equal(
+    await cancel(
+      { exchange: "bybit", symbol: "BTCUSDT", orderId },
+      generateKeys("bybit"),
+    ),
+    false,
+  );
+  assert.ok(nock.isDone());
+});
