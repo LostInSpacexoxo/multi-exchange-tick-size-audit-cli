@@ -21,6 +21,7 @@ export {
   planOrder,
   cancelOwned,
   type PlanOptions,
+  type Plan,
   type CancelOptions,
 } from "./actions.js";
 export { caps } from "./journal.js";

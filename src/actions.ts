@@ -1,4 +1,6 @@
+import Big from "big.js";
 import {
+  type Audit,
   audit,
   type Candidate,
   type Exchange,
@@ -7,6 +9,7 @@ import {
 } from "./domain.js";
 import { getInstrument } from "./markets.js";
 import {
+  type Template,
   credentials,
   orderTemplate,
   submit,
@@ -34,24 +37,39 @@ export interface CancelOptions extends Action {
   orderId: string;
 }
 
-export async function planOrder(options: PlanOptions) {
+export type Plan = {
+  audit: Audit;
+  template: Template;
+  caps: typeof caps;
+  reservedUsd: string;
+} & (
+  | { dryRun: true }
+  | { dryRun: false; orderId: string; state: "open" | "filled" }
+);
+
+export async function planOrder(options: PlanOptions): Promise<Plan> {
   const { exchange, symbol, live, fixture } = options;
   validateCandidate(options);
   if (!options.side || (!options.quantity && !options.notionalUsd))
     throw new InputError("Specify side and either quantity or notional USD");
+  if (live === true) console.error(notice);
   if (live === true && fixture)
     throw new InputError("Live use is forbidden with fixtures");
-  if (live === true) console.error(notice);
   const keys = live === true ? credentials(exchange) : undefined;
   const result = audit(await getInstrument(exchange, symbol, fixture), options);
   checkOrder(result.notionalUsd);
-  checkOrder(result.normalizedNotionalUsd);
   const template = orderTemplate(result);
-  const preview = { audit: result, template, caps };
+  // A low sell limit can execute at a much higher bid.
+  const bidValue = Big(result.bid).times(result.normalizedQuantity);
+  const usd =
+    result.side === "sell" && bidValue.gt(result.normalizedNotionalUsd)
+      ? bidValue.toFixed()
+      : result.normalizedNotionalUsd;
+  checkOrder(usd);
+  const preview = { audit: result, template, caps, reservedUsd: usd };
   if (!keys) return { ...preview, dryRun: true as const };
   return withJournal(async (rows, save) => {
-    const time = Date.now(),
-      usd = result.normalizedNotionalUsd;
+    const time = Date.now();
     checkRisk(rows, usd, time);
     const entry: Entry = {
       time,

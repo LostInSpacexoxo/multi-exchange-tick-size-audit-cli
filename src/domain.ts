@@ -28,6 +28,9 @@ const Decimal = Big();
 Decimal.DP = 40;
 Decimal.RM = Decimal.roundHalfUp;
 function positive(value: string | number) {
+  // SDKs such as HTX can decode small JSON numbers in exponential notation.
+  if (typeof value === "number" && Number.isFinite(value))
+    value = Decimal(value).toFixed();
   if (
     !/^[0-9]{1,40}(?:\.[0-9]{1,40})?$/.test(String(value)) ||
     !Decimal(value).gt(0)
@@ -61,6 +64,8 @@ interface Rules {
   ask: Amount;
   min?: Amount;
   max?: Amount;
+  maxBuy?: Amount;
+  maxSell?: Amount;
   minUsd?: Amount;
   maxUsd?: Amount;
   assetId?: number;
@@ -95,6 +100,8 @@ export function instrument(exchange: Exchange, symbol: string, rules: Rules) {
     quantityPrecision: places(step),
     minQuantity: limit(rules.min),
     maxQuantity: limit(rules.max),
+    maxBuyQuantity: limit(rules.maxBuy),
+    maxSellQuantity: limit(rules.maxSell),
     minNotionalUsd: limit(rules.minUsd),
     maxNotionalUsd: limit(rules.maxUsd),
     tickBps: bps(tick, mid),
@@ -144,6 +151,11 @@ export function audit(spec: Instrument, c: Candidate = {}) {
       ? Decimal(0)
       : snap(usd, normalizedPrice.times(step), rounding).div(normalizedPrice);
   const normalizedUsd = normalizedPrice.times(normalizedQuantity);
+  const sideMax = side === "buy" ? spec.maxBuyQuantity : spec.maxSellQuantity;
+  const maxQuantity =
+    sideMax && (!spec.maxQuantity || Decimal(sideMax).lt(spec.maxQuantity))
+      ? sideMax
+      : spec.maxQuantity;
   function violations(p: Big, total: Big) {
     const errors: string[] = [];
     if (!p.gt(0)) errors.push("zeroPrice");
@@ -152,7 +164,7 @@ export function audit(spec: Instrument, c: Candidate = {}) {
     if (p.gt(0) && !total.mod(p.times(step)).eq(0)) errors.push("stepSize");
     if (spec.minQuantity && total.lt(p.times(spec.minQuantity)))
       errors.push("minQuantity");
-    if (spec.maxQuantity && total.gt(p.times(spec.maxQuantity)))
+    if (maxQuantity && total.gt(p.times(maxQuantity)))
       errors.push("maxQuantity");
     if (spec.minNotionalUsd && total.lt(spec.minNotionalUsd))
       errors.push("minNotionalUsd");
@@ -164,6 +176,7 @@ export function audit(spec: Instrument, c: Candidate = {}) {
     normalized = violations(normalizedPrice, normalizedUsd);
   return {
     ...spec,
+    maxQuantity,
     tickSize: tick.toFixed(),
     pricePrecision: places(tick),
     tickBps: bps(tick, Decimal(spec.referencePrice)),

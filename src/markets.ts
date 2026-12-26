@@ -95,7 +95,8 @@ async function fetchMarket(
       return make({
         tick: s.priceFilter.tickSize,
         step: l.basePrecision,
-        min: l.minOrderQty,
+        // The SDK marks spot minOrderQty obsolete. Only minOrderAmt binds.
+        min: l.basePrecision,
         max: l.maxLimitOrderQty || l.maxOrderQty,
         minUsd: l.minOrderAmt,
         maxUsd: l.maxOrderAmt,
@@ -230,12 +231,14 @@ async function fetchMarket(
         c.getTicker({ symbol }),
       ]);
       const s = info.data.find((x) => x.symbol === symbol)!;
-      active(s.state === "online");
+      active(s.state === "online" && s.at !== "disabled");
       return make({
         tick: increment(s.pp),
         step: increment(s.ap),
         min: s.lominoa ?? s.minoa,
         max: s.lomaxoa ?? s.maxoa,
+        maxBuy: s.lomaxba,
+        maxSell: s.lomaxsa,
         minUsd: s.minov,
         bid: t.bid[0],
         ask: t.ask[0],

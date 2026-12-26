@@ -77,3 +77,19 @@ test("Hyperliquid perp significant figures, decimal ceiling and integer exceptio
   assert.equal(hyperTick("1000000", 3), "1");
   assert.equal(hyperTick("0.001234", 3), "0.001");
 });
+test("side-specific limit quantities and small numeric SDK fields", () => {
+  const s = instrument("htx", "btcusdt", {
+    tick: "0.1",
+    step: 1e-8,
+    bid: 100,
+    ask: 101,
+    maxBuy: 2,
+    maxSell: 1,
+    max: 4,
+  });
+  assert.equal(s.stepSize, "0.00000001");
+  assert.equal(audit(s, { quantity: "2", side: "buy" }).pass, true);
+  assert.deepEqual(audit(s, { quantity: "2", side: "sell" }).violations, [
+    "maxQuantity",
+  ]);
+});

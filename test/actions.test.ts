@@ -24,6 +24,10 @@ const input = {
 const cancel = { exchange: "binance", orderId: "123" } as const;
 test("preview needs no keys, enforces caps, refuses fixture submissions", async () => {
   delete process.env.BINANCE_API_KEY;
+  await assert.rejects(
+    planOrder({ ...input, side: "sell", price: "1", fixture: true }),
+    /cap/,
+  );
   for (const exchange of exchanges) {
     const r = await planOrder({ ...input, exchange, fixture: true });
     assert.equal(r.dryRun, true);
